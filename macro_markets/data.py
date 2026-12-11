@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 
 import numpy as np
@@ -12,13 +13,14 @@ FRED_SERIES = {
     "FEDFUNDS": "Federal Funds Effective Rate",
     "INDPRO": "Industrial Production Index",
 }
-STOOQ_SYMBOLS = {"SPY": "spy.us", "TLT": "tlt.us", "UUP": "uup.us"}
+YAHOO_SYMBOLS = {"SPY": "SPY", "TLT": "TLT", "UUP": "UUP"}
 REQUEST_HEADERS = {"User-Agent": "MacroToMarketsDashboard/1.0"}
+REQUEST_TIMEOUT = (5, 20)
 
 
 def _fred_series(series_id: str) -> pd.Series:
     url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
-    response = requests.get(url, headers=REQUEST_HEADERS, timeout=30)
+    response = requests.get(url, headers=REQUEST_HEADERS, timeout=REQUEST_TIMEOUT)
     response.raise_for_status()
     frame = pd.read_csv(StringIO(response.text))
     if frame.empty or len(frame.columns) < 2:
@@ -32,25 +34,71 @@ def _fred_series(series_id: str) -> pd.Series:
     return series.rename(series_id).sort_index()
 
 
-def _stooq_close(symbol: str) -> pd.Series:
-    url = f"https://stooq.com/q/d/l/?s={symbol}&i=d"
-    response = requests.get(url, headers=REQUEST_HEADERS, timeout=30)
+def _yahoo_adjusted_close(symbol: str) -> pd.Series:
+    """Fetch split- and dividend-adjusted daily closes from Yahoo's chart endpoint."""
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+    start = int(pd.Timestamp("2000-01-01", tz="UTC").timestamp())
+    end = int((pd.Timestamp.now(tz="UTC") + pd.Timedelta(days=1)).timestamp())
+    response = requests.get(
+        url,
+        params={
+            "period1": start,
+            "period2": end,
+            "interval": "1d",
+            "events": "history",
+            "includeAdjustedClose": "true",
+        },
+        headers=REQUEST_HEADERS,
+        timeout=REQUEST_TIMEOUT,
+    )
     response.raise_for_status()
-    frame = pd.read_csv(StringIO(response.text))
-    if frame.empty or not {"Date", "Close"}.issubset(frame.columns):
-        raise ValueError(f"Stooq returned no usable daily prices for {symbol}.")
-    frame["Date"] = pd.to_datetime(frame["Date"], errors="coerce")
-    frame["Close"] = pd.to_numeric(frame["Close"], errors="coerce")
-    prices = frame.dropna(subset=["Date", "Close"]).set_index("Date")["Close"]
-    if prices.empty:
-        raise ValueError(f"Stooq returned no usable daily prices for {symbol}.")
-    return prices.rename(next(key for key, value in STOOQ_SYMBOLS.items() if value == symbol))
+    payload = response.json()
+    if not isinstance(payload, dict) or not isinstance(payload.get("chart"), dict):
+        raise ValueError(f"Yahoo Finance returned an invalid response for {symbol}.")
+    chart = payload["chart"]
+    error = chart.get("error")
+    if error:
+        description = error.get("description", str(error)) if isinstance(error, dict) else str(error)
+        raise ValueError(f"Yahoo Finance returned an error for {symbol}: {description}")
+
+    results = chart.get("result") or []
+    if not results:
+        raise ValueError(f"Yahoo Finance returned no price history for {symbol}.")
+    result = results[0]
+    if not isinstance(result, dict):
+        raise ValueError(f"Yahoo Finance returned an invalid price history for {symbol}.")
+    timestamps = result.get("timestamp") or []
+    indicators = result.get("indicators", {})
+    if not isinstance(indicators, dict):
+        raise ValueError(f"Yahoo Finance returned invalid price indicators for {symbol}.")
+    adjusted = indicators.get("adjclose") or []
+    if adjusted and not isinstance(adjusted[0], dict):
+        raise ValueError(f"Yahoo Finance returned invalid adjusted closes for {symbol}.")
+    adjusted_values = adjusted[0].get("adjclose") if adjusted else None
+    if not timestamps or adjusted_values is None:
+        raise ValueError(f"Yahoo Finance returned no adjusted closes for {symbol}.")
+    if len(timestamps) != len(adjusted_values):
+        raise ValueError(f"Yahoo Finance returned mismatched dates and prices for {symbol}.")
+
+    dates = pd.to_datetime(timestamps, unit="s", utc=True).tz_convert(None).normalize()
+    prices = pd.Series(adjusted_values, index=dates, name=symbol, dtype="float64").dropna()
+    if prices.empty or (prices <= 0).any():
+        raise ValueError(f"Yahoo Finance returned no valid adjusted closes for {symbol}.")
+    return prices.sort_index().rename(symbol)
 
 
 def load_public_data() -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Download no-key FRED macro series and Stooq ETF daily close prices."""
-    macro = pd.concat([_fred_series(series_id) for series_id in FRED_SERIES], axis=1)
-    markets = pd.concat([_stooq_close(symbol) for symbol in STOOQ_SYMBOLS.values()], axis=1)
+    """Download no-key FRED macro series and Yahoo Finance adjusted ETF prices."""
+    with ThreadPoolExecutor(max_workers=len(FRED_SERIES) + len(YAHOO_SYMBOLS)) as pool:
+        macro_requests = {
+            series_id: pool.submit(_fred_series, series_id) for series_id in FRED_SERIES
+        }
+        market_requests = {
+            ticker: pool.submit(_yahoo_adjusted_close, ticker)
+            for ticker in YAHOO_SYMBOLS.values()
+        }
+        macro = pd.concat([future.result() for future in macro_requests.values()], axis=1)
+        markets = pd.concat([future.result() for future in market_requests.values()], axis=1)
     return macro, markets
 
 
@@ -79,8 +127,8 @@ def load_demo_data() -> tuple[pd.DataFrame, pd.DataFrame]:
         },
         index=dates,
     )
-    features = build_macro_features(macro).reindex(dates, method="nearest").fillna(0)
-    factor_values = features.to_numpy()
+    features = build_macro_features(macro)
+    factor_values = features.shift(2).fillna(0).to_numpy()
     sensitivities = np.array(
         [
             [-0.08, -0.16, 0.12],
@@ -89,11 +137,11 @@ def load_demo_data() -> tuple[pd.DataFrame, pd.DataFrame]:
         ]
     )
     monthly_returns = factor_values @ sensitivities.T + rng.normal(
-        0, [3.2, 2.8, 1.7], (len(dates), len(STOOQ_SYMBOLS))
+        0, [3.2, 2.8, 1.7], (len(features), len(YAHOO_SYMBOLS))
     )
     prices = pd.DataFrame(
         100 * np.cumprod(1 + monthly_returns / 100, axis=0),
-        index=dates,
-        columns=list(STOOQ_SYMBOLS),
+        index=features.index,
+        columns=list(YAHOO_SYMBOLS),
     )
     return macro, prices

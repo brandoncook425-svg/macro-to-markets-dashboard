@@ -41,8 +41,8 @@ with st.sidebar:
     start_date = st.date_input("Start date", value=pd.Timestamp("2007-01-01"))
     st.divider()
     st.caption(
-        "Public data is downloaded from FRED and Stooq. The offline demo is "
-        "simulated and is clearly labeled throughout."
+        "Public data is downloaded from FRED and Yahoo Finance. The offline demo "
+        "is simulated and is clearly labeled throughout."
     )
 
 if data_mode == "Offline demo":
@@ -50,7 +50,7 @@ if data_mode == "Offline demo":
     st.info("Offline demo data is simulated; it does not represent actual markets.")
 else:
     try:
-        with st.spinner("Loading public macro and market data…"):
+        with st.spinner("Loading public FRED and Yahoo Finance data…"):
             macro_data, market_prices = cached_public_data()
     except (requests.RequestException, ValueError, KeyError, pd.errors.ParserError) as exc:
         st.error(f"Could not load public data: {exc}")
@@ -79,18 +79,19 @@ with dashboard_tab:
     metric_columns = st.columns(4)
     metric_columns[0].metric("Monthly observations", f"{len(panel):,}")
     metric_columns[1].metric(
-        "Inflation signal (prior month)", f"{latest[FEATURE_COLUMNS[0]]:+.2f} pp"
+        "Inflation signal (2 months before)", f"{latest[FEATURE_COLUMNS[0]]:+.2f} pp"
     )
     metric_columns[2].metric(
-        "Rate signal (prior month)", f"{latest[FEATURE_COLUMNS[1]]:+.2f} pp"
+        "Rate signal (2 months before)", f"{latest[FEATURE_COLUMNS[1]]:+.2f} pp"
     )
     metric_columns[3].metric(
-        "Growth signal (prior month)", f"{latest[FEATURE_COLUMNS[2]]:+.2f} pp"
+        "Growth signal (2 months before)", f"{latest[FEATURE_COLUMNS[2]]:+.2f} pp"
     )
 
     st.subheader("Market performance")
     st.caption(
-        "Monthly close-to-close price returns, rebased to 100. Dividends are not modeled."
+        "Monthly adjusted-close returns, rebased to 100. Prices are split- and "
+        "dividend-adjusted; fees and taxes are not modeled."
     )
     growth = (1 + panel[asset_columns] / 100).cumprod() * 100
     growth = growth.rename(columns=ASSET_LABELS).reset_index(names="Month")
@@ -110,10 +111,10 @@ with dashboard_tab:
         )
 
 with relationships_tab:
-    st.subheader("Prior-month macro proxies and following-month market returns")
+    st.subheader("Lagged macro proxies and subsequent market returns")
     st.caption(
-        "Correlations are descriptive, not causal. Each macro proxy is the latest "
-        "monthly change relative to its trailing 12-month average."
+        "Macro observations are lagged two months to approximate release delays. "
+        "Correlations are descriptive, not causal."
     )
     correlation_data = panel[FEATURE_COLUMNS + asset_columns].rename(
         columns={**FEATURE_LABELS, **ASSET_LABELS}
@@ -137,16 +138,16 @@ with scenario_tab:
     st.subheader("Historical sensitivity sandbox")
     st.write(
         "Choose a one-month macro surprise scenario. The model translates the "
-        "selected prior-month signals through full-sample linear relationships "
+        "selected lagged signals through full-sample linear relationships "
         "to estimate following-month returns; this is an illustrative sensitivity, "
         "not a forecast."
     )
     with st.form("scenario_form"):
         left, middle, right = st.columns(3)
         shock_values = [
-            left.slider("Inflation surprise (pp)", -3.0, 3.0, 0.0, 0.25),
-            middle.slider("Rate surprise (pp)", -3.0, 3.0, 0.0, 0.25),
-            right.slider("Growth surprise (pp)", -3.0, 3.0, 0.0, 0.25),
+            left.slider("Inflation proxy shock (pp)", -3.0, 3.0, 0.0, 0.25),
+            middle.slider("Rate proxy shock (pp)", -3.0, 3.0, 0.0, 0.25),
+            right.slider("Growth proxy shock (pp)", -3.0, 3.0, 0.0, 0.25),
         ]
         submitted = st.form_submit_button("Apply scenario", type="primary")
 
@@ -205,10 +206,16 @@ with notes_tab:
 - **Inflation:** U.S. CPI for All Urban Consumers (CPIAUCSL), [FRED](https://fred.stlouisfed.org/series/CPIAUCSL).
 - **Policy rate:** Effective federal funds rate (FEDFUNDS), [FRED](https://fred.stlouisfed.org/series/FEDFUNDS).
 - **Growth:** Industrial production index (INDPRO), [FRED](https://fred.stlouisfed.org/series/INDPRO).
-- **Markets:** SPY (U.S. equities), TLT (long-term Treasury bonds), and UUP (U.S. dollar) daily closes from [Stooq](https://stooq.com/).
+- **Markets:** Split- and dividend-adjusted daily closes for SPY (U.S. equities),
+  TLT (long-term Treasury bonds), and UUP (U.S. dollar) from Yahoo Finance's
+  public chart endpoint ([SPY](https://finance.yahoo.com/quote/SPY/history/),
+  [TLT](https://finance.yahoo.com/quote/TLT/history/),
+  [UUP](https://finance.yahoo.com/quote/UUP/history/)).
 
 FRED series are monthly; daily ETF prices are reduced to each month's last available
-close. Market returns are close-to-close price returns, not total returns.
+adjusted close. Adjusted-close returns account for distributions and splits, but
+exclude transaction costs and taxes. Yahoo Finance's chart endpoint is an
+unofficial, no-key data interface and may be rate-limited or change.
 """
     )
     st.subheader("Method")
@@ -217,10 +224,11 @@ close. Market returns are close-to-close price returns, not total returns.
 Macro “surprises” are **proxies**, not surprises measured against professional
 consensus forecasts: each factor is a monthly change in the indicator's year-over-year
 rate (CPI and industrial production) or level (federal funds rate), minus its prior
-12-month average change. Following-month market returns are regressed on the prior
-month's proxies using ordinary least squares, reducing the use of macro releases
-that would not yet have been available within the return month. The scenario panel
-applies the estimated full-sample coefficients to user-selected prior-month shocks.
+12-month average change. Market returns are regressed on proxy values lagged by two
+months to approximate publication delays. This is not a true real-time backtest:
+historical FRED series can be revised, and the dashboard does not use point-in-time
+data vintages. The scenario panel applies full-sample coefficients to user-selected
+lagged shocks.
 
 The holdout check uses a chronological split and a training-mean benchmark. It is
 a compact historical diagnostic, not a complete investment strategy evaluation.
