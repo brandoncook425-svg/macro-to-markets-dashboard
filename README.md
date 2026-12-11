@@ -29,16 +29,20 @@ market data.
 
 - **FRED:** CPIAUCSL (CPI), FEDFUNDS (effective federal funds rate), and INDPRO
   (industrial production) are downloaded from the public FRED graph CSV endpoint.
-- **Stooq:** Daily closes for SPY (equities), TLT (long Treasuries), and UUP
-  (U.S. dollar) are downloaded from its public CSV endpoint.
-- Daily market prices are reduced to each month's last available close. Returns
-  are close-to-close price returns; dividends are not modeled.
+- **Yahoo Finance:** Split- and dividend-adjusted daily closes for SPY (equities),
+  TLT (long Treasuries), and UUP (U.S. dollar) are downloaded from its public
+  chart endpoint. This is an unofficial, no-key interface and may be rate-limited
+  or change.
+- Daily market prices are reduced to each month's last available adjusted close.
+  Returns account for splits and distributions, but exclude transaction costs and
+  taxes.
 - “Surprises” are proxies—not consensus-forecast surprises. Each feature is the
   month-over-month change in CPI or industrial production year-over-year growth,
   or the change in the policy rate, minus its prior 12-month average change.
-- Previous-month macro proxies are paired with following-month market returns,
-  reducing look-ahead from macroeconomic release timing. The scenario model is an
-  ordinary least-squares fit to the full selected sample.
+- Macro proxies are lagged two months before pairing with market returns to
+  approximate publication delays. This is not a point-in-time backtest: historical
+  macro series may be revised, and vintage data is not used. The scenario model is
+  an ordinary least-squares fit to the full selected sample.
   The holdout view instead trains on the earliest 80% and evaluates on the latest
   20%, compared with a training-period-mean benchmark.
 

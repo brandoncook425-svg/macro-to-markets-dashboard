@@ -64,7 +64,7 @@ def build_monthly_panel(macro: pd.DataFrame, market_prices: pd.DataFrame) -> pd.
     returns = prices.pct_change(fill_method=None) * 100
     returns.columns = list(ASSET_LABELS)
     return (
-        features.shift(1)
+        features.shift(2)
         .join(returns, how="inner")
         .replace([np.inf, -np.inf], np.nan)
         .dropna()
